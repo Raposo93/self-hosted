@@ -24,6 +24,8 @@ jellyfin/config/
 immich/library/
 immich/postgres/
 navidrome/data/
+nginx-proxy-manager/data/
+nginx-proxy-manager/letsencrypt/
 paperless-ngx/data/
 paperless-ngx/db/
 paperless-ngx/media/
