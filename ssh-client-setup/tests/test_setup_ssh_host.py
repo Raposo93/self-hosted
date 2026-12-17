@@ -32,9 +32,11 @@ class SetupSSHHostTests(unittest.TestCase):
         self.env["HOME"] = str(self.home)
         self.env["PATH"] = f"{self.bin_dir}:{self.env['PATH']}"
 
-    def run_setup(self, host="192.0.2.10", user="admin"):
+    def run_setup(
+        self, host="192.0.2.10", user="admin", *, options: tuple[str, ...] = ()
+    ):
         return subprocess.run(
-            ["bash", str(SCRIPT), "example", user, host],
+            ["bash", str(SCRIPT), *options, "example", user, host],
             env=self.env,
             capture_output=True,
             text=True,
@@ -101,6 +103,15 @@ class SetupSSHHostTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.config.read_text(), original)
+
+    def test_no_copy_configures_alias_without_running_ssh_copy_id(self):
+        (self.bin_dir / "ssh-copy-id").write_text("#!/bin/sh\nexit 42\n")
+
+        result = self.run_setup(options=("--no-copy",))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Host example\n    HostName 192.0.2.10", self.config.read_text())
+        self.assertIn(str(self.ssh_dir / "id_ed25519_example.pub"), result.stdout)
 
     def test_update_is_repeatable_and_keeps_mode_600(self):
         original = "Host other\n    User someone\n"

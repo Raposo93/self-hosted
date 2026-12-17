@@ -3,15 +3,23 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: setup-ssh-host.sh <alias> <user> <host-or-ip>
+Usage: setup-ssh-host.sh [--no-copy] <alias> <user> <host-or-ip>
 
 Create or reuse an Ed25519 key, copy it to the remote host, and manage the
 corresponding entry in ~/.ssh/config.
+
+Use --no-copy to prepare the key and SSH config for provisioning with Cloud-Init.
 
 Example:
     setup-ssh-host.sh example-host admin 192.0.2.10
 USAGE
 }
+
+copy_key=true
+if [[ ${1:-} == --no-copy ]]; then
+    copy_key=false
+    shift
+fi
 
 if [[ $# -ne 3 ]]; then
     usage >&2
@@ -37,7 +45,12 @@ if [[ ! "$remote_host" =~ ^[A-Za-z0-9._:]+[A-Za-z0-9._:-]*$ ]]; then
     exit 2
 fi
 
-for command in ssh ssh-keygen ssh-copy-id awk grep mktemp cmp mv; do
+required_commands=(ssh ssh-keygen awk grep mktemp cmp mv)
+if [[ "$copy_key" == true ]]; then
+    required_commands+=(ssh-copy-id)
+fi
+
+for command in "${required_commands[@]}"; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "Error: required command not found: $command" >&2
         exit 1
@@ -159,8 +172,10 @@ else
 fi
 chmod 644 "$public_key_file"
 
-echo "Copying public key to ${remote_user}@${remote_host}"
-ssh-copy-id -i "$public_key_file" "${remote_user}@${remote_host}"
+if [[ "$copy_key" == true ]]; then
+    echo "Copying public key to ${remote_user}@${remote_host}"
+    ssh-copy-id -i "$public_key_file" "${remote_user}@${remote_host}"
+fi
 
 if [[ "$config_existed" == true ]]; then
     if [[ ! -f "$ssh_config" || -L "$ssh_config" ]] || ! cmp -s -- "$original_config" "$ssh_config"; then
@@ -175,4 +190,8 @@ fi
 mv -- "$tmp_config" "$ssh_config"
 
 echo "SSH host '$host_alias' configured successfully."
-echo "Test it with: ssh $host_alias"
+if [[ "$copy_key" == true ]]; then
+    echo "Test it with: ssh $host_alias"
+else
+    echo "Public key for provisioning: $public_key_file"
+fi

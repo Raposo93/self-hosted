@@ -11,7 +11,7 @@ change server SSH policy.
 * creates `~/.ssh` when needed and applies mode `700`;
 * creates an Ed25519 key named `~/.ssh/id_ed25519_<alias>` when it does not exist;
 * reuses an existing key instead of replacing it;
-* copies the public key with `ssh-copy-id`;
+* copies the public key with `ssh-copy-id` by default;
 * adds a managed `Host` block to `~/.ssh/config`;
 * updates only blocks previously created by this script;
 * refuses to overwrite an existing unmanaged block for the same alias;
@@ -26,7 +26,7 @@ The workstation must provide:
 * `bash`
 * `ssh`
 * `ssh-keygen`
-* `ssh-copy-id`
+* `ssh-copy-id` (only required in the default mode)
 * `awk`
 * `grep`
 * `mktemp`
@@ -35,14 +35,14 @@ The workstation must provide:
 
 The remote SSH service is expected to use the default port `22`.
 
-The first connection must also have a working authentication method so
-`ssh-copy-id` can install the new public key, normally the remote user's
-password or another already-authorized SSH key.
+In the default mode, `ssh-copy-id` needs a working authentication method to
+install the new public key, normally the remote user's password or another
+already-authorized SSH key.
 
 ## Usage
 
 ```bash
-./setup-ssh-host.sh <alias> <user> <host-or-ip>
+./setup-ssh-host.sh [--no-copy] <alias> <user> <host-or-ip>
 ```
 
 Example:
@@ -74,6 +74,18 @@ Then connect with:
 ```bash
 ssh example-host
 ```
+
+## Cloud-Init
+
+Use `--no-copy` to create or reuse the local key and configure the SSH alias
+before the server accepts SSH connections.
+
+```bash
+./setup-ssh-host.sh --no-copy tpl-ubuntu-server ubuntu 10.1.1.70
+```
+
+Provide `~/.ssh/id_ed25519_tpl-ubuntu-server.pub` to Cloud-Init. Once Cloud-Init
+has installed the public key for `ubuntu`, connect with `ssh tpl-ubuntu-server`.
 
 ## Existing keys and config
 
