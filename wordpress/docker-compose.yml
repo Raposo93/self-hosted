@@ -1,6 +1,6 @@
 services:
   db:
-    image: mariadb:11.8.9
+    image: mariadb:11.8.10
     container_name: wordpress_db
     restart: unless-stopped
     environment:
