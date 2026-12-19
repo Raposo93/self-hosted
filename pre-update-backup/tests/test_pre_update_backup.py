@@ -1,0 +1,247 @@
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+COMPONENT = Path(__file__).resolve().parents[1]
+SCRIPT = COMPONENT / "pre_update_backup.py"
+DUMP = b"PGDMP\x00\xff\r\n"
+FAKE_DOCKER = """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if args[0] == "ps":
+    assert args[-1] == "label=com.docker.compose.project=paperless-ngx"
+    if os.environ.get("DUMP_MODE") == "replace" and Path("dump-started").exists():
+        print("new-database\\nwebserver")
+    else:
+        print("database\\nwebserver")
+elif args[:2] == ["container", "inspect"]:
+    assert args[-2:] == ["database", "webserver"]
+    print(json.dumps({"container_id": "database", "image_id": "sha256:old",
+                      "reference": "postgres:15.19", "service": "paperless-db"}))
+    print(json.dumps({"container_id": "webserver", "image_id": "sha256:web",
+                      "reference": "paperless:2", "service": "paperless-webserver"}))
+elif args[:2] == ["image", "inspect"]:
+    print('["postgres@sha256:digest"]' if args[-1] == "sha256:old" else "null")
+elif args[:2] == ["exec", "database"]:
+    assert args[2:4] == ["sh", "-c"]
+    os.execvp(args[2], args[2:])
+elif args[:3] == ["exec", "-i", "database"]:
+    assert args[-2:] == ["pg_restore", "--list"]
+    os.execvp(args[3], args[3:])
+else:
+    raise AssertionError(args)
+"""
+FAKE_DUMP = """#!/usr/bin/env python3
+import os
+import sys
+import time
+from pathlib import Path
+
+assert "--no-password" in sys.argv and "--format=custom" in sys.argv
+assert "--username=paperless" in sys.argv and "--dbname=paperless" in sys.argv
+assert "fixture-password" not in " ".join(sys.argv)
+assert os.environ["PGPASSWORD"] == "fixture-password"
+assert not sys.stdin.isatty() and sys.stdin.read() == ""
+mode = os.environ.get("DUMP_MODE")
+Path("dump-started").touch()
+if mode == "hang":
+    while True:
+        time.sleep(0.1)
+if mode != "empty":
+    sys.stdout.buffer.write(b"PGDMP\\x00\\xff\\r\\n")
+    print("fixture-password", file=sys.stderr)
+if mode == "fail":
+    sys.exit(7)
+"""
+FAKE_RESTORE = """#!/usr/bin/env python3
+import os
+import sys
+
+assert sys.argv[1:] == ["--list"]
+assert sys.stdin.buffer.read() == b"PGDMP\\x00\\xff\\r\\n"
+sys.exit(8 if os.environ.get("DUMP_MODE") == "bad-catalog" else 0)
+"""
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.config = self.root / "profiles.json"
+        self.profiles = json.loads((COMPONENT / "profiles.json.example").read_text())
+        self.profiles["paperless-ngx"]["backup_root"] = str(self.root)
+        self.profiles["paperless-ngx"]["dump_timeout_seconds"] = 20
+        self.config.write_text(json.dumps(self.profiles))
+        self.output = self.root / "paperless-ngx"
+        self.environment = {
+            **os.environ,
+            "PATH": f"{self.root}:{os.environ['PATH']}",
+            "POSTGRES_USER": "paperless",
+            "POSTGRES_DB": "paperless",
+            "POSTGRES_PASSWORD": "fixture-password",
+            "PGPASSFILE": "",
+            "PGPASSWORD": "",
+        }
+        for name, code in (
+            ("docker", FAKE_DOCKER),
+            ("pg_dump", FAKE_DUMP),
+            ("pg_restore", FAKE_RESTORE),
+        ):
+            executable = self.root / name
+            executable.write_text(code)
+            executable.chmod(0o700)
+
+    def invoke(self, *args: str, mode: str = ""):
+        return subprocess.run(
+            self.command(*args),
+            capture_output=True,
+            check=False,
+            text=True,
+            cwd=self.root,
+            env={**self.environment, "DUMP_MODE": mode},
+            timeout=10,
+        )
+
+    def command(self, *args: str) -> list[str]:
+        return [
+            sys.executable,
+            str(SCRIPT),
+            "paperless-ngx",
+            "--config",
+            str(self.config),
+            *args,
+        ]
+
+    def test_records_deployed_images_and_archived_compose(self):
+        current = self.root / "docker-compose.yml"
+        current.write_text("services:\n  paperless-db:\n    image: postgres:15.20\n")
+        previous = self.root / "previous.yml"
+        previous.write_text("services:\n  paperless-db:\n    image: postgres:15.19\n")
+
+        result = self.invoke("--deployed-compose", str(previous))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("fixture-password", result.stdout + result.stderr)
+        (saved,) = self.output.glob("20*")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(
+            all(path.stat().st_mode & 0o777 == 0o600 for path in saved.iterdir())
+        )
+        self.assertEqual((saved / "database.dump").read_bytes(), DUMP)
+        self.assertEqual(
+            (saved / "docker-compose.yml").read_text(), previous.read_text()
+        )
+        images = json.loads((saved / "images.json").read_text())
+        self.assertEqual(images[0]["reference"], "postgres:15.19")
+        self.assertEqual(images[0]["image_id"], "sha256:old")
+        self.assertEqual(images[0]["repo_digests"], ["postgres@sha256:digest"])
+        self.assertEqual(images[1]["repo_digests"], [])
+        metadata = json.loads((saved / "metadata.json").read_text())
+        self.assertEqual(metadata["recovery_status"], "complete")
+        checksums = (saved / "checksums.sha256").read_text().splitlines()
+        self.assertEqual(len(checksums), 4)
+        for checksum in checksums:
+            digest, file_name = checksum.split("  ", 1)
+            self.assertEqual(
+                hashlib.sha256((saved / file_name).read_bytes()).hexdigest(), digest
+            )
+
+    def test_marks_missing_historical_compose_as_partial(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("previous Compose definition unavailable", result.stdout)
+        (saved,) = self.output.glob("20*")
+        self.assertFalse((saved / "docker-compose.yml").exists())
+        metadata = json.loads((saved / "metadata.json").read_text())
+        self.assertEqual(metadata["recovery_status"], "partial")
+
+    def test_discards_failed_empty_or_unreadable_dump(self):
+        for mode, message in (
+            ("fail", "dump failed (exit 7)"),
+            ("empty", "dump is empty"),
+            ("bad-catalog", "catalog validation failed (exit 8)"),
+        ):
+            with self.subTest(mode=mode):
+                result = self.invoke(mode=mode)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("fixture-password", result.stdout + result.stderr)
+                self.assertEqual(
+                    sorted(path.name for path in self.output.iterdir()), [".lock"]
+                )
+
+    def test_bounds_a_dump_that_produces_no_data(self):
+        self.profiles["paperless-ngx"]["dump_timeout_seconds"] = 1
+        self.config.write_text(json.dumps(self.profiles))
+        result = self.invoke(mode="hang")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("dump reached its time limit", result.stderr)
+        self.assertEqual(sorted(path.name for path in self.output.iterdir()), [".lock"])
+
+    def test_discards_dump_if_compose_containers_change(self):
+        result = self.invoke(mode="replace")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("containers changed", result.stderr)
+        self.assertEqual(sorted(path.name for path in self.output.iterdir()), [".lock"])
+
+    def test_reports_stalled_dump_and_refuses_concurrent_backup_then_cancels(self):
+        progress_file = self.root / "progress.log"
+        with (
+            progress_file.open("wb") as progress,
+            subprocess.Popen(
+                self.command(),
+                stdout=progress,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=self.root,
+                env={**self.environment, "DUMP_MODE": "hang"},
+            ) as process,
+        ):
+            try:
+                marker = self.root / "dump-started"
+                deadline = time.monotonic() + 10
+                while (
+                    not marker.exists()
+                    and process.poll() is None
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists(), "The dump did not start")
+                other = self.invoke()
+                self.assertEqual(other.returncode, 1)
+                self.assertIn("already running", other.stderr)
+                while time.monotonic() < deadline:
+                    if "0 bytes after" in progress_file.read_text():
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("No progress while the dump was blocked")
+                process.send_signal(signal.SIGTERM)
+                _, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 143)
+                self.assertIn("Backup cancelled (SIGTERM)", stderr)
+                self.assertNotIn("Backup saved", progress_file.read_text())
+                self.assertEqual(
+                    sorted(path.name for path in self.output.iterdir()), [".lock"]
+                )
+                self.assertEqual(self.invoke().returncode, 0)
+            finally:
+                if process.poll() is None:
+                    process.send_signal(signal.SIGTERM)
+                    process.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

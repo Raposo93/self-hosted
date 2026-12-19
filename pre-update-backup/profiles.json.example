@@ -1,0 +1,9 @@
+{
+  "paperless-ngx": {
+    "compose_project": "paperless-ngx",
+    "database_service": "paperless-db",
+    "engine": "postgresql",
+    "backup_root": "/var/backups/pre-update-backup",
+    "dump_timeout_seconds": 3600
+  }
+}

@@ -140,6 +140,9 @@ if ((${#PYTHON_SCRIPTS[@]} > 0)); then
     if [[ -d pbc/tests ]]; then
         "$PROJECT_PYTHON" -m unittest discover -s pbc/tests -v
     fi
+    if [[ -d pre-update-backup/tests ]]; then
+        "$PROJECT_PYTHON" -m unittest discover -s pre-update-backup/tests -v
+    fi
     if [[ -d acme_haproxy/tests ]]; then
         "$PROJECT_PYTHON" -m unittest discover -s acme_haproxy/tests -v
     fi

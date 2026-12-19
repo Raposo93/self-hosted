@@ -42,6 +42,7 @@ This repository contains Docker Compose setups, system configuration examples an
 | `mikrotik-report/` | Docker Compose deployment for MikroTik blocking reports |
 | `pbc/` | Proxmox Backup Client scripts |
 | `pbc-restore-check/` | Monthly PBS sentinel restore verification |
+| [`pre-update-backup/`](pre-update-backup/README.md) | Manual PostgreSQL backup before a Compose update |
 | `proxmox-restore-check/` | Sequential offline VM/LXC restore and boot drills |
 | `security-update-check/` | Daily security update and reboot notifications |
 | `ssh-client-setup/` | SSH client key provisioning and host configuration |
