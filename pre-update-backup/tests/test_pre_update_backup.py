@@ -11,6 +11,7 @@ from pathlib import Path
 
 COMPONENT = Path(__file__).resolve().parents[1]
 SCRIPT = COMPONENT / "pre_update_backup.py"
+PBC_SCRIPT = COMPONENT.parent / "pbc" / "pbc_backup_data.py"
 DUMP = b"PGDMP\x00\xff\r\n"
 FAKE_DOCKER = """#!/usr/bin/env python3
 import json
@@ -181,6 +182,83 @@ class BackupTests(unittest.TestCase):
             str(self.config),
             *args,
         ]
+
+    def run_pbc(self, mode: str = ""):
+        source = self.root / "PBC source"
+        source.mkdir(exist_ok=True)
+        client = self.root / "proxmox-backup-client"
+        client.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -eu\n"
+            'touch "$CLIENT_STARTED"\n'
+            'cd -- "$SOURCE_DIR"/pbc-pre-update-backup/paperless-ngx/20*\n'
+            "sha256sum -c checksums.sha256\n"
+            "test -s database.dump\n"
+        )
+        client.chmod(0o700)
+        mailer = self.root / "msmtp"
+        mailer.write_text("#!/usr/bin/env bash\ncat >/dev/null\n")
+        mailer.chmod(0o700)
+        log = self.root / "pbc.log"
+        marker = self.root / "client-started"
+        environment = {
+            # Keep the entire fixture off PBS and the notification network.
+            "PATH": self.environment["PATH"],
+            "POSTGRES_USER": self.environment["POSTGRES_USER"],
+            "POSTGRES_DB": self.environment["POSTGRES_DB"],
+            "POSTGRES_PASSWORD": self.environment["POSTGRES_PASSWORD"],
+            "DUMP_MODE": mode,
+            "SOURCE_DIR": str(source),
+            "REPO": "unused.example.test:fixture",
+            "BACKUP_NAME": "fixture.pxar",
+            "RECIPIENT_EMAIL": "to@example.test",
+            "SENDER_EMAIL": "from@example.test",
+            "MSMTP_ACCOUNT": "fixture",
+            "LOGFILE": str(log),
+            "CLIENT_STARTED": str(marker),
+            "PRE_BACKUP_HOOK": str(COMPONENT / "pbc-pre-backup.sh"),
+            "POST_BACKUP_HOOK": str(COMPONENT / "pbc-post-backup.sh"),
+            "PRE_UPDATE_BACKUP_APPLICATION": "paperless-ngx",
+            "PRE_UPDATE_BACKUP_CONFIG": str(self.config),
+        }
+        result = subprocess.run(
+            [sys.executable, str(PBC_SCRIPT)],
+            capture_output=True,
+            check=False,
+            text=True,
+            cwd=self.root,
+            env=environment,
+            timeout=10,
+        )
+        return result, log.read_text(), marker
+
+    def test_pbc_pre_hook_stages_validated_dump_and_post_hook_cleans_up(self):
+        result, log, marker = self.run_pbc()
+        self.assertEqual(result.returncode, 0, log)
+        self.assertTrue(marker.exists())
+        self.assertIn("database.dump: OK", log)
+        self.assertIn("Post-backup hook exit code: 0", log)
+        self.assertFalse((self.root / "PBC source" / "pbc-pre-update-backup").exists())
+        self.assertFalse(self.output.exists())
+
+    def test_pbc_skips_client_when_the_dump_fails(self):
+        result, log, marker = self.run_pbc(mode="fail")
+        self.assertEqual(result.returncode, 1, log)
+        self.assertIn("PostgreSQL dump failed (exit 7)", log)
+        self.assertIn("Backup not started", log)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / "PBC source" / "pbc-pre-update-backup").exists())
+
+    def test_pbc_refuses_an_existing_stage_without_removing_it(self):
+        stage = self.root / "PBC source" / "pbc-pre-update-backup"
+        stage.mkdir(parents=True)
+        sentinel = stage / "existing-data"
+        sentinel.touch()
+        result, log, marker = self.run_pbc()
+        self.assertEqual(result.returncode, 1, log)
+        self.assertIn("Cannot reserve", log)
+        self.assertFalse(marker.exists())
+        self.assertTrue(sentinel.exists())
 
     def test_records_deployed_images_and_archived_compose(self):
         current = self.root / "docker-compose.yml"

@@ -356,6 +356,9 @@ def main() -> int:
         "--config", type=Path, default=Path("/etc/pre-update-backup/profiles.json")
     )
     parser.add_argument("--deployed-compose", type=Path)
+    parser.add_argument(
+        "--backup-root", type=Path, help="Override the profile's backup destination"
+    )
     args = parser.parse_args()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, request_cancel)
@@ -370,7 +373,7 @@ def main() -> int:
             project = profile["compose_project"]
             service = profile["database_service"]
             timeout = profile["dump_timeout_seconds"]
-            destination = Path(profile["backup_root"])
+            destination = args.backup_root or Path(profile["backup_root"])
             engine = profile["engine"]
         except (OSError, ValueError, KeyError, TypeError):
             raise BackupError(

@@ -253,6 +253,8 @@ can run a pre-hook that writes a fresh logical database dump into `SOURCE_DIR`
 and a post-hook that removes that temporary dump after the backup attempt.
 Keep the dump and hook scripts outside Git if they contain private data or
 credentials. Hook output and exit codes go to `LOGFILE` and the existing email.
+For a Compose application, see the [pre-update backup hook setup](../pre-update-backup/README.md#proxmox-backup-client)
+for an executable pair of hooks that stages and cleans up a validated dump.
 
 The pre-hook runs before PBC. If it fails, PBC and the post-hook do not run;
 the service fails and sends a failure email and, when configured, a failure

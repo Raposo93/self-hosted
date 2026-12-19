@@ -162,11 +162,29 @@ start WordPress, then open a post and its uploaded media.
 
 ## Proxmox Backup Client
 
-[PBC](../pbc/README.md) can call this utility from a wrapper configured as
-`PRE_BACKUP_HOOK`. For a periodic backup, use a dedicated staging directory
-included in the PBC profile alongside the corresponding application files.
-The wrapper should propagate a failed dump to PBC and identify the bundle
-created by the current run. A matching `POST_BACKUP_HOOK` can remove that
-staged bundle after PBC finishes. Keep manual pre-update copies in a separate
-destination so they remain available through the upgrade. Continue the
-periodic PBS backups and restore drills.
+[PBC](../pbc/README.md) can stage a fresh logical backup next to the files
+included in a periodic backup. Enable both hooks in the private PBC instance
+profile. For example:
+
+```bash
+PRE_BACKUP_HOOK=/path/to/self-hosted/pre-update-backup/pbc-pre-backup.sh
+POST_BACKUP_HOOK=/path/to/self-hosted/pre-update-backup/pbc-post-backup.sh
+PRE_UPDATE_BACKUP_APPLICATION=immich
+PRE_UPDATE_BACKUP_CONFIG=/etc/pre-update-backup/profiles.json
+# Optional archived Compose definition from the running deployment
+# PRE_UPDATE_BACKUP_COMPOSE=/path/to/previous/docker-compose.yml
+```
+
+The PBC service user needs local Docker access and permission to create
+`pbc-pre-update-backup` directly under `SOURCE_DIR`. Reserve that name for the
+hooks and include it in the archive alongside the application files. The
+pre-hook creates the directory exclusively with mode `0700` and uses it
+instead of the application's manual backup destination. It leaves the
+validated bundle in place for PBC. If the dump fails, the pre-hook removes its
+staging directory and returns the failure, so PBC skips the client.
+
+The post-hook removes the staging directory after the client exits, including
+on client failure. If an interruption leaves the directory behind, subsequent
+pre-hooks stop with an error. Verify that neither the existing backup nor its
+hooks are still running, then inspect and remove the leftover staging directory
+before retrying. Keep manual pre-update copies in their own destination.
