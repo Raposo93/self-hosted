@@ -1,6 +1,6 @@
 services:
   paperless-redis:
-    image: docker.io/library/redis:7.4.11
+    image: docker.io/library/redis:7.4.12
     restart: unless-stopped
     volumes:
       - redisdata:/data
