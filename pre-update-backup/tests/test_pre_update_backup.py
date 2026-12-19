@@ -20,8 +20,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 is_immich = os.environ.get("TEST_PROJECT") == "immich"
+is_wordpress = os.environ.get("TEST_PROJECT") == "wordpress"
 if args[0] == "ps":
-    project = "immich" if is_immich else "paperless-ngx"
+    project = os.environ.get("TEST_PROJECT", "paperless-ngx")
     assert args[-1] == f"label=com.docker.compose.project={project}"
     if os.environ.get("DUMP_MODE") == "replace" and Path("dump-started").exists():
         print("new-database\\nwebserver")
@@ -29,7 +30,10 @@ if args[0] == "ps":
         print("database\\nwebserver")
 elif args[:2] == ["container", "inspect"]:
     assert args[-2:] == ["database", "webserver"]
-    if is_immich:
+    if is_wordpress:
+        print(json.dumps({"container_id": "database", "image_id": "sha256:mariadb",
+                          "reference": "mariadb:11.8", "service": "db"}))
+    elif is_immich:
         print(json.dumps({"container_id": "database", "image_id": "sha256:immich-db",
                           "reference": "immich-postgres:14-vectorchord",
                           "service": "database"}))
@@ -80,6 +84,40 @@ assert sys.argv[1:] == ["--list"]
 assert sys.stdin.buffer.read() == b"PGDMP\\x00\\xff\\r\\n"
 sys.exit(8 if os.environ.get("DUMP_MODE") == "bad-catalog" else 0)
 """
+FAKE_MARIADB = """#!/usr/bin/env python3
+import os
+import sys
+
+assert "--database=wordpress" in sys.argv and "--skip-column-names" in sys.argv
+assert "information_schema.ENGINES" in sys.argv[-1]
+assert os.environ["MYSQL_PWD"] == "fixture-password"
+assert "fixture-password" not in " ".join(sys.argv)
+if os.environ["DUMP_MODE"] == "engine-check-fails":
+    sys.exit(9)
+print("InnoDB\\tYES\\t12")
+if os.environ["DUMP_MODE"] == "myisam":
+    print("MyISAM\\tNO\\t1")
+"""
+FAKE_MARIADB_DUMP = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+assert sys.argv[-2:] == ["--", "wordpress"]
+assert "--single-transaction" in sys.argv and "--routines" in sys.argv and "--events" in sys.argv
+assert os.environ["MYSQL_PWD"] == "fixture-password"
+assert "fixture-password" not in " ".join(sys.argv)
+assert not sys.stdin.isatty() and not sys.stdin.read()
+Path("dump-started").touch()
+mode = os.environ["DUMP_MODE"]
+if mode != "empty":
+    print("-- MariaDB dump")
+    if mode != "truncated":
+        print("-- Dump completed on 2026-12-19 18:00:00")
+if mode == "fail":
+    print("fixture-password", file=sys.stderr)
+    sys.exit(7)
+"""
 
 
 class BackupTests(unittest.TestCase):
@@ -100,6 +138,8 @@ class BackupTests(unittest.TestCase):
             "POSTGRES_USER": "paperless",
             "POSTGRES_DB": "paperless",
             "POSTGRES_PASSWORD": "fixture-password",
+            "MARIADB_DATABASE": "wordpress",
+            "MARIADB_ROOT_PASSWORD": "fixture-password",
             "PGPASSFILE": "",
             "PGPASSWORD": "",
         }
@@ -107,6 +147,8 @@ class BackupTests(unittest.TestCase):
             ("docker", FAKE_DOCKER),
             ("pg_dump", FAKE_DUMP),
             ("pg_restore", FAKE_RESTORE),
+            ("mariadb", FAKE_MARIADB),
+            ("mariadb-dump", FAKE_MARIADB_DUMP),
         ):
             executable = self.root / name
             executable.write_text(code)
@@ -192,6 +234,48 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(images[0]["service"], "database")
         self.assertEqual(images[0]["reference"], "immich-postgres:14-vectorchord")
         self.assertEqual(images[0]["image_id"], "sha256:immich-db")
+
+    def test_wordpress_backup_records_the_innodb_check(self):
+        result = self.invoke(application="wordpress")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("12 transactional InnoDB tables", result.stdout)
+        (saved,) = (self.root / "wordpress").glob("20*")
+        self.assertIn("-- Dump completed on ", (saved / "database.sql").read_text())
+        metadata = json.loads((saved / "metadata.json").read_text())
+        self.assertEqual(metadata["engine"], "mariadb")
+        self.assertEqual(metadata["innodb_tables"], 12)
+        self.assertIn("database.sql", (saved / "checksums.sha256").read_text())
+
+    def test_wordpress_refuses_to_dump_if_table_check_fails(self):
+        for mode, message in (
+            ("myisam", "requires transactional InnoDB tables"),
+            ("engine-check-fails", "engine check failed (exit 9)"),
+        ):
+            with self.subTest(mode=mode):
+                result = self.invoke(mode=mode, application="wordpress")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.root / "dump-started").exists())
+                self.assertEqual(
+                    [path.name for path in (self.root / "wordpress").iterdir()],
+                    [".lock"],
+                )
+
+    def test_wordpress_discards_unsuccessful_or_incomplete_dumps(self):
+        for mode, message in (
+            ("fail", "dump failed (exit 7)"),
+            ("empty", "dump is empty"),
+            ("truncated", "missing its completion footer"),
+        ):
+            with self.subTest(mode=mode):
+                result = self.invoke(mode=mode, application="wordpress")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("fixture-password", result.stdout + result.stderr)
+                self.assertEqual(
+                    [path.name for path in (self.root / "wordpress").iterdir()],
+                    [".lock"],
+                )
 
     def test_discards_failed_empty_or_unreadable_dump(self):
         for mode, message in (

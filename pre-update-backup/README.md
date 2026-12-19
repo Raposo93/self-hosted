@@ -1,19 +1,24 @@
 # Pre-update backup
 
 Run this utility on the Docker host before recreating a Compose deployment.
-The example profiles cover Paperless-ngx and Immich with PostgreSQL. The backup
-stores a logical database dump, the running images and the previous Compose
-definition when you supply it. Continue using PBS or your regular backups for
-application files, credentials and recovery testing.
+The example profiles cover Paperless-ngx and Immich with PostgreSQL and
+WordPress with MariaDB. The backup stores a logical database dump, the running
+images and the previous Compose definition when you supply it. Continue using
+PBS or your regular backups for application files, credentials and recovery
+testing.
 
 ## Configure
 
 Use Linux with Python 3.11 or later and access to the local Docker daemon. The
-database container must provide `sh`, GNU `timeout`, `pg_dump` and `pg_restore`.
-The credentials come from the container's existing PostgreSQL settings.
-`POSTGRES_USER` and `POSTGRES_DB` must identify the database. The script can use
-`PGPASSWORD`, `PGPASSFILE` or `POSTGRES_PASSWORD` if PostgreSQL requires a
-password.
+database container must provide `sh` and GNU `timeout`.
+
+- PostgreSQL needs `pg_dump` and `pg_restore`. Set `POSTGRES_USER` and
+  `POSTGRES_DB` in the container. The script uses `PGPASSWORD`, `PGPASSFILE` or
+  `POSTGRES_PASSWORD` when PostgreSQL requires a password.
+- MariaDB needs `mariadb` and `mariadb-dump`. The client uses the local socket
+  and the database and root credentials already configured in
+  `MARIADB_DATABASE` and `MARIADB_ROOT_PASSWORD`. The utility passes the
+  password in the client's environment inside the container.
 
 Copy `profiles.json.example` to `/etc/pre-update-backup/profiles.json` or pass
 `--config` with a path to your private profile. Restrict changes to the profile
@@ -36,7 +41,9 @@ sudo python3 pre-update-backup/pre_update_backup.py paperless-ngx \
 
 For Immich, use the `immich` profile and supply the previous Immich Compose
 definition. Its Compose project defaults to `immich` and the database service
-is `database`.
+is `database`. For WordPress, use the `wordpress` profile with the previous
+WordPress Compose definition. Its defaults are the project `wordpress` and
+the database service `db`.
 
 Supply the Compose definition from the actual previous deployment. For example,
 if you recorded its Git commit before pulling an update, extract the tracked
@@ -46,8 +53,9 @@ and any host-specific overrides separately. Use the same backup date to
 identify those prerequisites. Verify the source yourself before passing it to
 the utility.
 
-The command writes a dated directory containing `database.dump`, `images.json`,
-`metadata.json`, `checksums.sha256` and, when supplied, `docker-compose.yml`.
+The command writes a dated directory containing `database.dump` for PostgreSQL
+or `database.sql` for MariaDB, plus `images.json`, `metadata.json`,
+`checksums.sha256` and, when supplied, `docker-compose.yml`.
 `images.json` records the running services with their configured image
 references, image IDs and repository digests when available. Keep the old
 images locally until you have validated the update, especially when a digest
@@ -121,10 +129,44 @@ representative photo. The custom-format archive is restored using
 See the [Immich backup and restore guide](https://docs.immich.app/administration/backup-and-restore/)
 for storage layout and version compatibility.
 
+### Restore WordPress
+
+The MariaDB backup checks the configured database's table engines using the
+server's information schema. It refuses to run unless every table uses InnoDB
+with transaction support. The dump uses `--single-transaction` and includes
+views, triggers, routines and events. Keep schema changes, including plugin
+updates that run migrations, paused from the engine check until the dump
+finishes. See the [MariaDB dump documentation](https://mariadb.com/docs/server/clients-and-utilities/backup-restore-and-import-clients/mariadb-dump).
+
+The utility checks the dump size, exit status and completion footer. Test the
+SQL itself by loading it into a fresh database. Use the MariaDB image recorded
+in `images.json` so the client understands the SQL emitted by the dump.
+Start only the database (`db`) in a disposable Compose project with dedicated
+container names, database and file paths, and import the dump from the
+project directory:
+
+```bash
+docker compose -p wordpress-restore exec -T db sh -c '
+    set -eu
+    export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
+    exec mariadb --no-defaults --user=root --protocol=socket --database="$MARIADB_DATABASE"
+' < /path/to/database.sql
+```
+
+Restore `DATA_DIR` from the corresponding filesystem backup, including
+`wp-content/uploads`, configuration, plugins and themes. The SQL archive
+covers one database and excludes accounts and grants, so create the
+application user through the private Compose configuration when preparing the
+fresh database. Configure the recovery URL if it differs from the original,
+start WordPress, then open a post and its uploaded media.
+
 ## Proxmox Backup Client
 
-[PBC](../pbc/README.md) can call a preparation command using
-`PRE_BACKUP_HOOK`. This utility is intended for manual pre-update use.
-Before reusing it as a hook, decide where the prepared data will go, which
-files PBC will include and who will clean up after the backup attempt. Keep
-the periodic PBS backups and restore drills in place.
+[PBC](../pbc/README.md) can call this utility from a wrapper configured as
+`PRE_BACKUP_HOOK`. For a periodic backup, use a dedicated staging directory
+included in the PBC profile alongside the corresponding application files.
+The wrapper should propagate a failed dump to PBC and identify the bundle
+created by the current run. A matching `POST_BACKUP_HOOK` can remove that
+staged bundle after PBC finishes. Keep manual pre-update copies in a separate
+destination so they remain available through the upgrade. Continue the
+periodic PBS backups and restore drills.

@@ -41,6 +41,18 @@ fi
 exec timeout --kill-after=5s "$1" pg_dump --no-password --format=custom \
     --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"
 """
+MARIADB_CLIENT = r"""
+set -eu
+: "${MARIADB_DATABASE:?MARIADB_DATABASE is missing}" "${MARIADB_ROOT_PASSWORD:?MARIADB_ROOT_PASSWORD is missing}"
+export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
+"""
+MARIADB_TABLES = """
+SELECT COALESCE(t.ENGINE, 'UNKNOWN'), COALESCE(e.TRANSACTIONS, 'NO'), COUNT(*)
+FROM information_schema.TABLES AS t
+LEFT JOIN information_schema.ENGINES AS e ON e.ENGINE = t.ENGINE
+WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE <> 'VIEW'
+GROUP BY t.ENGINE, e.TRANSACTIONS
+"""
 
 
 received_signal: signal.Signals | None = None
@@ -163,10 +175,96 @@ def write_json(path: Path, value: object) -> None:
     )
 
 
+def dump_database(
+    work: Path, container: str, engine: str, timeout: int
+) -> tuple[int, dict[str, object]]:
+    exec_command = ["docker", "exec", container, "sh", "-c"]
+    details: dict[str, object] = {}
+    if engine == "postgresql":
+        name, filename = "PostgreSQL", "database.dump"
+        script = POSTGRES_DUMP
+    else:
+        name, filename = "MariaDB", "database.sql"
+        print("Checking MariaDB table engines", flush=True)
+        query = (
+            MARIADB_CLIENT
+            + r"""
+exec timeout --kill-after=5s 20 mariadb --no-defaults --user=root --protocol=socket \
+    --database="$MARIADB_DATABASE" --batch --skip-column-names --execute="$1"
+"""
+        )
+        rows = capture(
+            [*exec_command, query, "mariadb-check", MARIADB_TABLES],
+            "MariaDB table engine check",
+        )
+        table_count = 0
+        for row in rows.splitlines():
+            storage_engine, transactions, count = row.split("\t")
+            if storage_engine != "InnoDB" or transactions != "YES":
+                raise BackupError(
+                    "MariaDB requires transactional InnoDB tables for this backup"
+                )
+            table_count += int(count)
+        print(f"Checked {table_count} transactional InnoDB tables", flush=True)
+        details["innodb_tables"] = table_count
+        script = (
+            MARIADB_CLIENT
+            + r"""
+exec timeout --kill-after=5s "$1" mariadb-dump --no-defaults --user=root --protocol=socket \
+    --single-transaction --quick --routines --events --triggers --comments --dump-date \
+    -- "$MARIADB_DATABASE"
+"""
+        )
+
+    print(f"Dumping {name} (0 bytes)", flush=True)
+    dump = work / filename
+    with dump.open("wb") as output:
+        run(
+            [*exec_command, script, "database-dump", str(timeout)],
+            f"{name} dump",
+            timeout=timeout + 10,
+            stdout=output,
+            progress=True,
+        )
+    size = dump.stat().st_size
+    if not size:
+        raise BackupError(f"{name} dump is empty")
+
+    with dump.open("rb") as source:
+        if engine == "postgresql":
+            print(f"Validating the PostgreSQL catalog ({size} bytes)", flush=True)
+            run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    container,
+                    "timeout",
+                    "--kill-after=5s",
+                    str(timeout),
+                    "pg_restore",
+                    "--list",
+                ],
+                "PostgreSQL catalog validation",
+                stdin=source,
+                timeout=timeout + 10,
+            )
+            details["validation"] = "pg_restore --list"
+        else:
+            print(f"Checking the MariaDB dump footer ({size} bytes)", flush=True)
+            source.seek(max(0, size - 512))
+            last_line = source.read().rstrip().rpartition(b"\n")[2]
+            if not last_line.startswith(b"-- Dump completed on "):
+                raise BackupError("MariaDB dump is missing its completion footer")
+            details["validation"] = "mariadb-dump completion footer"
+    return size, details
+
+
 def backup(
     directory: Path,
     project: str,
     database_service: str,
+    engine: str,
     timeout: int,
     compose: Path | None,
 ) -> None:
@@ -198,59 +296,19 @@ def backup(
                 flush=True,
             )
 
-        print("Dumping PostgreSQL (0 bytes)", flush=True)
-        dump = work / "database.dump"
-        with dump.open("wb") as output:
-            run(
-                [
-                    "docker",
-                    "exec",
-                    container,
-                    "sh",
-                    "-c",
-                    POSTGRES_DUMP,
-                    "pg-dump",
-                    str(timeout),
-                ],
-                "PostgreSQL dump",
-                timeout=timeout + 10,
-                stdout=output,
-                progress=True,
-            )
-        size = dump.stat().st_size
-        if not size:
-            raise BackupError("PostgreSQL dump is empty")
-
-        print(f"Validating the PostgreSQL catalog ({size} bytes)", flush=True)
-        with dump.open("rb") as source:
-            run(
-                [
-                    "docker",
-                    "exec",
-                    "-i",
-                    container,
-                    "timeout",
-                    "--kill-after=5s",
-                    str(timeout),
-                    "pg_restore",
-                    "--list",
-                ],
-                "PostgreSQL catalog validation",
-                stdin=source,
-                timeout=timeout + 10,
-            )
+        size, dump_details = dump_database(work, container, engine, timeout)
         write_json(work / "images.json", images)
         write_json(
             work / "metadata.json",
             {
                 "compose_project": project,
                 "database_service": database_service,
-                "engine": "postgresql",
+                "engine": engine,
                 "dump_bytes": size,
                 "recovery_status": "complete" if compose else "partial",
                 "compose_source": "operator-supplied" if compose else None,
                 "started_at": timestamp.isoformat(),
-                "validation": "pg_restore --list",
+                **dump_details,
             },
         )
         print("Calculating checksums", flush=True)
@@ -318,8 +376,8 @@ def main() -> int:
             raise BackupError(
                 "Cannot load the configured application profile"
             ) from None
-        if engine != "postgresql":
-            raise BackupError("This version supports the postgresql engine")
+        if engine not in ("postgresql", "mariadb"):
+            raise BackupError("The supported engines are postgresql and mariadb")
         for value in (project, service):
             if not isinstance(value, str) or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9_.-]*", value
@@ -353,7 +411,7 @@ def main() -> int:
                 raise BackupError(
                     "A backup for this application is already running"
                 ) from None
-            backup(directory, project, service, timeout, args.deployed_compose)
+            backup(directory, project, service, engine, timeout, args.deployed_compose)
         return 0
     except Cancelled as error:
         received = signal.Signals(error.args[0])

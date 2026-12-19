@@ -12,5 +12,12 @@
     "engine": "postgresql",
     "backup_root": "/var/backups/pre-update-backup",
     "dump_timeout_seconds": 3600
+  },
+  "wordpress": {
+    "compose_project": "wordpress",
+    "database_service": "db",
+    "engine": "mariadb",
+    "backup_root": "/var/backups/pre-update-backup",
+    "dump_timeout_seconds": 3600
   }
 }

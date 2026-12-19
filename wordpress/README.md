@@ -92,8 +92,10 @@ pre/post hooks for preparing database dumps; keep dumps and private hook
 configuration outside Git.
 
 Before an upgrade, retain a recoverable backup of both data sets and record
-the previous image versions. Test recovery in a separate instance with
-separate data directories and container names (the Compose names are fixed).
+the previous image versions. The [pre-update backup utility](../pre-update-backup/README.md)
+can create the logical dump and record the deployed images. Test recovery in a
+separate instance with separate data directories and container names (the
+Compose names are fixed).
 Verify content, uploads and administrator login there. A database migration
 may require restoring the pre-upgrade backup rather than merely reverting an
 image tag. Repository changes do not deploy or restart this service.
