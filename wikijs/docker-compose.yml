@@ -11,7 +11,7 @@ services:
      - db-data:/var/lib/postgresql/data
 
  wiki:
-   image: ghcr.io/requarks/wiki:2.5.315
+   image: ghcr.io/requarks/wiki:2.5.317
    depends_on:
      - db
    environment:
