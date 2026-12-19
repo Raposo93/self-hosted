@@ -12,12 +12,15 @@ that its operating system booted.
 
 ## Requirements and safety
 
-Use root, Python 3.10+, PVE CLI (`pvesh`, `pvesm`, `qmrestore`, `qm`, `pct`),
+Use root, Python 3.11+, PVE CLI (`pvesh`, `pvesm`, `qmrestore`, `qm`, `pct`),
 systemd, and the configured shared mail notifier/msmtp. Configure PBS through
 PVE storage administration first, including TLS fingerprint/CA, credentials,
 namespace and encryption keys when applicable; keep these outside Git.
 The script uses the registered PBS storage, never receives PBS passwords.
 Use credentials with read/restore access only where practical.
+
+Before updating an existing installation, use `/usr/bin/python3 --version` to
+confirm that the interpreter used by the service is at least 3.11.
 
 Do not install this service on production. Hostname and absence of
 `/etc/pve/corosync.conf` are mandatory gates, not proof a host is expendable.

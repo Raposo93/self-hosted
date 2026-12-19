@@ -8,7 +8,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -61,7 +61,7 @@ def latest_snapshot(raw: str, group: str, max_age: int, now: float) -> str:
         raise CheckError("Snapshot timestamp is in the future")
     if max_age and now - newest > max_age:
         raise CheckError("Latest snapshot exceeds maximum age")
-    stamp = datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = datetime.fromtimestamp(newest, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return f"{group}/{stamp}"
 
 

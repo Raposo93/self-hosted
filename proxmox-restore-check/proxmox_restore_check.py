@@ -12,8 +12,9 @@ import subprocess
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Self
 
 
 class Failure(RuntimeError):
@@ -39,7 +40,7 @@ class Cancellation:
             if not self.cleaning:
                 raise Cancelled(self.reason)
 
-    def __enter__(self) -> "Cancellation":  # noqa: PYI034 - Python 3.10 lacks Self
+    def __enter__(self) -> Self:
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, self.handle)
         return self
@@ -166,9 +167,7 @@ def backup_date(volume: str) -> datetime:
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp):
             raise ValueError("Invalid UTC timestamp format")
-        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        )
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except ValueError:
         raise Failure(f"Invalid backup UTC date: {volume}") from None
 

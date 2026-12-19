@@ -2,7 +2,7 @@
 
 Monthly sentinel restore checks for the file backups created by `pbc/`. This
 invokes the real `proxmox-backup-client restore` command against PBS, using a
-root sentinel filename as a selective restore pattern. Requires Python 3,
+root sentinel filename as a selective restore pattern. Requires Python 3.11+,
 Proxmox Backup Client with `restore --pattern`, and the shared
 [`mail-notifier`](../mail-notifier/README.md) configuration. No Python packages
 are required. No production data is overwritten.
@@ -71,6 +71,9 @@ The key and password must both be supplied. Keep recovery material offline as
 described in the PBC README. Interactive prompts are disabled for client calls.
 
 ## Install and operate
+
+Before updating an existing installation, use `python3 --version` to confirm
+that the host's default `python3` is at least 3.11.
 
 Edit repository paths in the service example, then install the templates:
 
