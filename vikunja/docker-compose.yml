@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
 
   api:
-    image: vikunja/vikunja:2.6.0
+    image: vikunja/vikunja:2.9.1
     container_name: vikunja_api
     environment:
       VIKUNJA_DATABASE_HOST: vikunja_db
