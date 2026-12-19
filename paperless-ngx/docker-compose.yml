@@ -6,7 +6,7 @@ services:
       - redisdata:/data
 
   paperless-db:
-    image: docker.io/library/postgres:15.19
+    image: docker.io/library/postgres:15.20
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
