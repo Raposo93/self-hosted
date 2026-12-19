@@ -1,10 +1,10 @@
 # Pre-update backup
 
 Run this utility on the Docker host before recreating a Compose deployment.
-The first supported profile is Paperless-ngx with PostgreSQL. The backup stores
-a logical database dump, the running images and the previous Compose definition
-when you supply it. Continue using PBS or your regular backups for application
-files, credentials and recovery testing.
+The example profiles cover Paperless-ngx and Immich with PostgreSQL. The backup
+stores a logical database dump, the running images and the previous Compose
+definition when you supply it. Continue using PBS or your regular backups for
+application files, credentials and recovery testing.
 
 ## Configure
 
@@ -33,6 +33,10 @@ From the repository root, before deploying the new images:
 sudo python3 pre-update-backup/pre_update_backup.py paperless-ngx \
     --deployed-compose /path/to/previous/docker-compose.yml
 ```
+
+For Immich, use the `immich` profile and supply the previous Immich Compose
+definition. Its Compose project defaults to `immich` and the database service
+is `database`.
 
 Supply the Compose definition from the actual previous deployment. For example,
 if you recorded its Git commit before pulling an update, extract the tracked
@@ -86,6 +90,38 @@ one PostgreSQL database. It excludes PostgreSQL cluster-wide roles, Redis
 queue state, application files and the private deployment environment.
 Coordinate the database and file recovery points if writes or imports are
 ongoing.
+
+### Restore Immich
+
+Use the Immich server and PostgreSQL images recorded in `images.json`. The
+PostgreSQL image must provide the same major PostgreSQL version and the
+extension versions used by the dump. The repository's database image bundles
+VectorChord, pgvector and pgvecto.rs. A plain PostgreSQL image lacks those
+extensions.
+
+Restore `UPLOAD_LOCATION` from the corresponding filesystem backup, and
+provide any external libraries at the same paths inside the container. Start
+only the database and Valkey in the recovery project. Wait for PostgreSQL to
+finish initializing, then run `pg_restore` into the fresh Immich database
+before starting the Immich server. In a disposable project named
+`immich-restore` with the example database credentials, run from the project
+directory:
+
+```bash
+docker compose -p immich-restore exec -T database \
+    pg_restore --no-password --single-transaction --exit-on-error \
+    --username=postgres --dbname=immich < /path/to/database.dump
+```
+
+Use separate container names, data directories and a local-only port for a
+test project. Start Immich after the restore, then sign in and open a
+representative photo. The custom-format archive is restored using
+`pg_restore` on the command line.
+
+See the [Immich backup and restore guide](https://docs.immich.app/administration/backup-and-restore/)
+for storage layout and version compatibility.
+
+## Proxmox Backup Client
 
 [PBC](../pbc/README.md) can call a preparation command using
 `PRE_BACKUP_HOOK`. This utility is intended for manual pre-update use.

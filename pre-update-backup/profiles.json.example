@@ -5,5 +5,12 @@
     "engine": "postgresql",
     "backup_root": "/var/backups/pre-update-backup",
     "dump_timeout_seconds": 3600
+  },
+  "immich": {
+    "compose_project": "immich",
+    "database_service": "database",
+    "engine": "postgresql",
+    "backup_root": "/var/backups/pre-update-backup",
+    "dump_timeout_seconds": 3600
   }
 }

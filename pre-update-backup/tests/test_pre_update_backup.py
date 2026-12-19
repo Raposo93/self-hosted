@@ -19,16 +19,23 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
+is_immich = os.environ.get("TEST_PROJECT") == "immich"
 if args[0] == "ps":
-    assert args[-1] == "label=com.docker.compose.project=paperless-ngx"
+    project = "immich" if is_immich else "paperless-ngx"
+    assert args[-1] == f"label=com.docker.compose.project={project}"
     if os.environ.get("DUMP_MODE") == "replace" and Path("dump-started").exists():
         print("new-database\\nwebserver")
     else:
         print("database\\nwebserver")
 elif args[:2] == ["container", "inspect"]:
     assert args[-2:] == ["database", "webserver"]
-    print(json.dumps({"container_id": "database", "image_id": "sha256:old",
-                      "reference": "postgres:15.19", "service": "paperless-db"}))
+    if is_immich:
+        print(json.dumps({"container_id": "database", "image_id": "sha256:immich-db",
+                          "reference": "immich-postgres:14-vectorchord",
+                          "service": "database"}))
+    else:
+        print(json.dumps({"container_id": "database", "image_id": "sha256:old",
+                          "reference": "postgres:15.19", "service": "paperless-db"}))
     print(json.dumps({"container_id": "webserver", "image_id": "sha256:web",
                       "reference": "paperless:2", "service": "paperless-webserver"}))
 elif args[:2] == ["image", "inspect"]:
@@ -49,7 +56,8 @@ import time
 from pathlib import Path
 
 assert "--no-password" in sys.argv and "--format=custom" in sys.argv
-assert "--username=paperless" in sys.argv and "--dbname=paperless" in sys.argv
+assert f"--username={os.environ['POSTGRES_USER']}" in sys.argv
+assert f"--dbname={os.environ['POSTGRES_DB']}" in sys.argv
 assert "fixture-password" not in " ".join(sys.argv)
 assert os.environ["PGPASSWORD"] == "fixture-password"
 assert not sys.stdin.isatty() and sys.stdin.read() == ""
@@ -81,8 +89,9 @@ class BackupTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.config = self.root / "profiles.json"
         self.profiles = json.loads((COMPONENT / "profiles.json.example").read_text())
-        self.profiles["paperless-ngx"]["backup_root"] = str(self.root)
-        self.profiles["paperless-ngx"]["dump_timeout_seconds"] = 20
+        for profile in self.profiles.values():
+            profile["backup_root"] = str(self.root)
+            profile["dump_timeout_seconds"] = 20
         self.config.write_text(json.dumps(self.profiles))
         self.output = self.root / "paperless-ngx"
         self.environment = {
@@ -103,22 +112,29 @@ class BackupTests(unittest.TestCase):
             executable.write_text(code)
             executable.chmod(0o700)
 
-    def invoke(self, *args: str, mode: str = ""):
+    def invoke(self, *args: str, mode: str = "", application: str = "paperless-ngx"):
+        environment = {
+            **self.environment,
+            "DUMP_MODE": mode,
+            "TEST_PROJECT": application,
+        }
+        if application == "immich":
+            environment.update(POSTGRES_USER="postgres", POSTGRES_DB="immich")
         return subprocess.run(
-            self.command(*args),
+            self.command(*args, application=application),
             capture_output=True,
             check=False,
             text=True,
             cwd=self.root,
-            env={**self.environment, "DUMP_MODE": mode},
+            env=environment,
             timeout=10,
         )
 
-    def command(self, *args: str) -> list[str]:
+    def command(self, *args: str, application: str = "paperless-ngx") -> list[str]:
         return [
             sys.executable,
             str(SCRIPT),
-            "paperless-ngx",
+            application,
             "--config",
             str(self.config),
             *args,
@@ -166,6 +182,16 @@ class BackupTests(unittest.TestCase):
         self.assertFalse((saved / "docker-compose.yml").exists())
         metadata = json.loads((saved / "metadata.json").read_text())
         self.assertEqual(metadata["recovery_status"], "partial")
+
+    def test_immich_profile_preserves_the_deployed_extension_image(self):
+        result = self.invoke(application="immich")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (saved,) = (self.root / "immich").glob("20*")
+        self.assertEqual((saved / "database.dump").read_bytes(), DUMP)
+        images = json.loads((saved / "images.json").read_text())
+        self.assertEqual(images[0]["service"], "database")
+        self.assertEqual(images[0]["reference"], "immich-postgres:14-vectorchord")
+        self.assertEqual(images[0]["image_id"], "sha256:immich-db")
 
     def test_discards_failed_empty_or_unreadable_dump(self):
         for mode, message in (
